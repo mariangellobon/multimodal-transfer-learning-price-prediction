@@ -1,12 +1,9 @@
 from pathlib import Path
+import argparse
 import re
 import requests
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse
 import time
-
-chat_path = Path("WhatsApp Chat - Sloan Buy _ Sell 26s + 25s (1)/_chat.txt")
-output_dir = Path("output/downloaded_docs")
-output_dir.mkdir(parents=True, exist_ok=True)
 
 # Patterns to detect document links
 doc_patterns = [
@@ -107,6 +104,27 @@ def download_file(url, output_path, max_retries=3):
     return False, "Error after multiple attempts"
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Download PDFs and Google Docs/Drive links referenced in a WhatsApp _chat.txt export."
+    )
+    default_chat = Path("WhatsApp Chat - Sloan Buy _ Sell 26s + 25s (1)/_chat.txt")
+    parser.add_argument(
+        "--chat",
+        type=Path,
+        default=default_chat,
+        help=f"Path to _chat.txt (default: {default_chat})",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("output/downloaded_docs"),
+        help="Directory for downloaded files.",
+    )
+    args = parser.parse_args()
+    chat_path = args.chat
+    output_dir = args.output_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
+
     # Read chat and extract unique links
     chat_text = chat_path.read_text(encoding="utf-8")
     all_links = set()

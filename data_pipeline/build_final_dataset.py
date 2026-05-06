@@ -1,3 +1,4 @@
+import argparse
 import os
 import json
 import csv
@@ -329,13 +330,24 @@ def calculate_stats(csv_path: Path):
     print(f"Items without image: {df['image_ref'].isna().sum()}")
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Merge extracted JSON, copy images, validate, and write dataset_final/."
+    )
+    default_media = "WhatsApp Chat - Sloan Buy _ Sell 26s + 25s (1)"
+    parser.add_argument(
+        "--media-dir",
+        default=default_media,
+        help=f"Folder containing WhatsApp media/images (default: {default_media!r})",
+    )
+    args = parser.parse_args()
+
     # Paths
     pdf_items_path = "output/pdf_items.json"
     whatsapp_items_path = "output/whatsapp_items.json"
     dataset_dir = Path("dataset_final")
     images_dir = dataset_dir / "images"
     csv_path = dataset_dir / "dataset.csv"
-    media_dir = "WhatsApp Chat - Sloan Buy _ Sell 26s + 25s (1)"
+    media_dir = args.media_dir
     
     print("=" * 60)
     print("BUILDING FINAL DATASET")

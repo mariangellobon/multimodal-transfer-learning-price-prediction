@@ -1,130 +1,67 @@
-# HODL Project — WhatsApp Marketplace Dataset + Multimodal Pricing Model
+# Multimodal transfer learning for price prediction
 
-This repository contains:
+End-to-end project: **build a multimodal (text + image) regression model** for product prices, **pre-train on a public Hugging Face dataset**, then **fine-tune on a custom marketplace dataset** derived from WhatsApp exports (LLM-assisted extraction and validation). This repo contains the **modeling notebook** and the **data pipeline**; raw chats, images, and the built `dataset_final/` artifact are **not** committed (size and privacy).
 
-- A **multimodal modeling notebook** (`ModelCode.ipynb`) that builds and fine-tunes a text+image model for **price prediction**.
-- A **WhatsApp marketplace dataset** (`dataset_final/`) created from the Sloan Buy/Sell WhatsApp group export.
-- The **dataset-generation pipeline** (`HODL_db_generation/`) used to extract structured listings (description/price/image) from WhatsApp chats and PDFs, and to build the final dataset.
+## What’s in this repository
 
----
+| Path | Purpose |
+|------|---------|
+| [`notebooks/FinalPricing.ipynb`](notebooks/FinalPricing.ipynb) | Train/evaluate BERT + ViT with a regression head on streaming HF data; fine-tune on your local CSV + images. |
+| [`data_pipeline/`](data_pipeline/) | Extract structured listings from WhatsApp + PDFs (OpenAI API), download linked docs, merge and validate images, write `dataset_final/`. |
 
-## Repository structure
+**Stack (notebook):** Hugging Face `datasets`, `transformers` (TF-BERT, TF-ViT, PyTorch checkpoints loaded in TF), TensorFlow/Keras, scikit-learn metrics.
+
+**Stack (pipeline):** OpenAI API, PyMuPDF, pdfplumber, pandas.
+
+## Repository layout
 
 ```
-FinalPricing.ipynb
-HODL_db_generation/
-  market_extractor.py
-  download_docs.py
-  build_final_dataset.py
-  requirements.txt
+notebooks/
+  FinalPricing.ipynb
+data_pipeline/
+  market_extractor.py      # WhatsApp + PDF → structured JSON
+  download_docs.py         # Fetch linked PDFs/docs from the chat export
+  build_final_dataset.py   # Merge, dedupe, copy images, validate → dataset_final/
+  requirements.txt         # Pipeline dependencies only
+requirements-notebook.txt  # Optional: notebook / modeling environment
 ```
 
----
+## Modeling notebook (`notebooks/FinalPricing.ipynb`)
 
-## `FinalPricing.ipynb` — what the notebook does
+1. **Public data:** Stream `philschmid/amazon-product-descriptions-vlm`, filter rows with usable prices, use **log-price** as the target.
+2. **Model:** Pooled BERT + ViT embeddings, concatenated → dense **regression head**; encoders start frozen, then optional fine-tuning configuration in-notebook.
+3. **Metrics:** Loss on log-scale, plus **R²**, **MAPE** (as implemented in the notebook).
+4. **Custom data:** Fine-tune using a CSV with `description`, `price`, and `image_ref`, with images on disk. The notebook currently uses **Google Colab paths** for the local dataset; for a local clone, point `LOCAL_CSV` and `IMAGE_BASE` to your `data_pipeline/dataset_final/` paths after running the pipeline.
 
-`FinalPricing.ipynb` documents the end-to-end modeling process:
+**Environment:** After `pip install -r requirements-notebook.txt` (or your own pinned env), open the notebook in Jupyter or run on Colab and align paths to your machine.
 
-- **Load a large public dataset in streaming mode** (via Hugging Face `datasets`) to avoid downloading everything at once.
-- **Preprocess** examples by:
-  - decoding/loading images
-  - filtering to rows that include a usable `price` field
-  - transforming the target to **log-price** for more stable regression
-- **Build a multimodal model**:
-  - **Text encoder**: a BERT-family encoder processes the item description.
-  - **Image encoder**: a ViT-family encoder processes the item image.
-  - The notebook concatenates the pooled embeddings and trains a **regression head** to predict log-price.
-- **Train + evaluate**:
-  - trains on a train split, evaluates on a test split
-  - computes regression metrics including **R²** and **MAPE**
-- **Fine-tune on our local WhatsApp dataset**:
-  - loads `dataset_final/dataset.csv`
-  - resolves `image_ref` to files under `dataset_final/images/`
-  - builds `tf.data` pipelines
-  - unfreezes encoders and fine-tunes with a **low learning rate** on the small dataset
+## Data pipeline (`data_pipeline/`)
 
-> Note: The notebook uses both PyTorch checkpoints (via `transformers`) and TensorFlow/Keras (`tf.keras`) for training/evaluation.
+Run from **`data_pipeline/`** with `OPENAI_API_KEY` set.
 
----
+1. **`market_extractor.py`** — Two-pass extraction: (1) text/structured parse of WhatsApp and PDFs; (2) multimodal pass to pick the best image per listing. Writes JSON under `output/` (e.g. `whatsapp_items.json`, `pdf_items.json`).
+2. **`download_docs.py`** — Downloads linked documents mentioned in the export into `output/downloaded_docs/`. Use `--chat path/to/_chat.txt` if your export folder name differs from the default.
+3. **`build_final_dataset.py`** — Combines JSON sources, cleans and deduplicates, copies images into **`dataset_final/images/`**, optional vision-LM validation of image–description match, emits **`dataset_final/dataset.csv`**. Pass `--media-dir` if your WhatsApp media folder path differs from the default.
 
-## `HODL_db_generation/` — how we created the dataset
-
-All dataset creation code lives in `HODL_db_generation/`.
-
-### 1) Extract items from WhatsApp + PDFs (`market_extractor.py`)
-
-`market_extractor.py` implements a **two-pass extraction pipeline** using the OpenAI API:
-
-- **Pass 1 (text-only)**: parse the exported WhatsApp chat text and extract structured sale items (description, price, candidate images) using a strict JSON schema.
-- **Pass 2 (multimodal)**: validate which candidate image best matches the item description/price and assign a single `image_ref` (or `null`).
-
-It also supports extracting items from PDFs:
-
-- extracts per-page text
-- extracts images from pages
-- runs the same two-pass logic (page text → candidate images → select best image)
-
-Outputs are typically written to:
-
-- `HODL_db_generation/output/whatsapp_items.json`
-- `HODL_db_generation/output/pdf_items.json`
-
-### 2) Download linked documents (`download_docs.py`)
-
-`download_docs.py` scans the WhatsApp export (`_chat.txt`) for document links (Google Docs/Drive and direct PDFs) and downloads them into:
-
-- `HODL_db_generation/output/downloaded_docs/`
-
-### 3) Build the final dataset (`build_final_dataset.py`)
-
-`build_final_dataset.py` creates `HODL_db_generation/dataset_final/` by:
-
-- combining `output/pdf_items.json` + `output/whatsapp_items.json`
-- removing rows missing required fields and de-duplicating
-- copying referenced images into `dataset_final/images/`
-- validating that images match descriptions (and removing mismatches)
-- writing the final CSV (`dataset_final/dataset.csv`)
-
----
-
-## Running the pipeline (high level)
-
-From `HODL_db_generation/`:
-
-1. Install deps:
+Install pipeline deps:
 
 ```bash
+cd data_pipeline
 pip install -r requirements.txt
 ```
 
-2. Set your API key:
+Example extraction (adjust paths to your WhatsApp export folder and filenames):
 
 ```bash
-export OPENAI_API_KEY="YOUR_KEY"
+export OPENAI_API_KEY="your-key"
+python market_extractor.py whatsapp \
+  --chat "path/to/_chat.txt" \
+  --media_dir "path/to/WhatsApp media folder" \
+  --out "output/whatsapp_items.json"
 ```
 
-3. Run extraction:
+Then run `python download_docs.py` if needed, and `python build_final_dataset.py`.
 
-```bash
-python market_extractor.py whatsapp --chat "WhatsApp Chat - Sloan Buy _ Sell 26s + 25s (1)/_chat.txt" --media_dir "WhatsApp Chat - Sloan Buy _ Sell 26s + 25s (1)" --out "output/whatsapp_items.json"
-```
+## Data privacy
 
-4. (Optional) Download linked PDFs:
-
-```bash
-python download_docs.py
-```
-
-5. Build final dataset:
-
-```bash
-python build_final_dataset.py
-```
-
----
-
-## Data, privacy, and licensing note
-
-This repo includes raw WhatsApp export data and media. If you plan to make the repository public, review and redact any personal/sensitive data first.
-
-
+Do not commit raw WhatsApp exports, photos, or personally identifiable content. Keep `output/` and `dataset_final/` local or use private storage; they are listed in `.gitignore` when produced under `data_pipeline/`.
